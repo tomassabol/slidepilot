@@ -68,6 +68,8 @@ Only use this experimental mode after rehearsing a linear deck with no builds or
 ./scripts/remote.sh present --auto --no-builds
 ~~~
 
+Use `./scripts/remote.sh present --auto --no-builds --notes talk.md --transcript` to see live words and cue explanations during automatic playback. The microphone starts automatically. Keep Keynote in front while speaking. A fresh session waits for new speech and never acts on a previous rehearsal suggestion.
+
 - **Control-Option-P** pauses automatic playback globally. Use /pause in the terminal for either mode. A pause stops audio and invalidates outstanding decisions.
 - **/resume** resumes suggestions. **/arm** explicitly enables automatic advancement again. A manual click disarms automatic control.
 - The CLI checks deck identity, playback, focus, cue age, a two-second minimum dwell and the expected visible destination. It sets that specific slide once. Missing or unexpected readback stops the session. It never advances past the final slide.

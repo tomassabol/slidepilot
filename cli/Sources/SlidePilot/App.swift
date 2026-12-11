@@ -6,7 +6,7 @@ private let help = """
     SlidePilot · voice-controlled Keynote
       slidepilot doctor
       slidepilot inspect [--script FILE | --notes FILE]
-      slidepilot present --auto --no-builds [--remote] [--notes FILE]
+      slidepilot present --auto --no-builds [--remote] [--notes FILE] [--transcript]
       slidepilot demo [--remote]
       slidepilot probe --pcm FILE [--remote]
       slidepilot rehearse [--script FILE | --sample | --notes FILE] [--mic] [--remote] [--transcript]
@@ -18,7 +18,7 @@ private let help = """
     Commands: /next and /back for scripts, /quit to stop. Keynote follows manual clicks.
     """
 
-private struct Options {
+struct Options {
     let command: String
     var notes: String?
     var script: String?
@@ -50,7 +50,7 @@ private struct Options {
             case "--no-builds" where command == "present": noBuilds = true
             case "--remote": remote = true
             case "--sample" where command == "rehearse": sample = true
-            case "--transcript" where command == "rehearse": transcript = true
+            case "--transcript" where command == "rehearse" || command == "present": transcript = true
             case "--mic" where command == "rehearse": mic = true
             default: throw Failure(help)
             }
@@ -203,13 +203,19 @@ private func rehearse(
     let audio = try options.pcm.map(loadPCM)
     var playback: Task<Void, Never>?
     var session = try Session(
-        deck: deck, mode: options.mic ? "mic" : "text", metrics: options.mic && !options.auto,
+        deck: deck, mode: options.mic ? "mic" : "text", metrics: options.mic && (!options.auto || options.transcript),
         transcript: options.transcript)
     var live = LiveTranscript()
     func writeLive(_ output: String) {
         guard !output.isEmpty else { return }
         print(output, terminator: "")
         fflush(stdout)
+    }
+    func explainCue(_ response: Response) {
+        guard options.transcript, let evidence = response.evidence else { return }
+        let marked = session.slides[session.index].context.marked
+        if let why = evidence.explanation(marked: marked) { print("  \(why)") }
+        print(options.mic ? "  Bedrock confirmed the current thought was complete." : "  Local text match.")
     }
     let (events, queue) = AsyncThrowingStream<Event, Error>.makeStream(bufferingPolicy: .bufferingOldest(24))
     let microphone = Microphone()
@@ -258,6 +264,7 @@ private func rehearse(
         }
     }
     func enter(_ i: Int, reset: Bool = false) async throws {
+        writeLive(live.endLine())
         if session.visit > 0 {
             if options.auto && !reset {
                 control.observe(session.slides[i].number, now: ProcessInfo.processInfo.systemUptime)
@@ -269,7 +276,6 @@ private func rehearse(
                 && old.text.split(whereSeparator: { $0.isWhitespace }).count >= 3
             timing.change(at: ProcessInfo.processInfo.systemUptime, eligible: eligible, visit: session.visit)
         }
-        writeLive(live.endLine())
         let slide = session.enter(i)
         print("Slide \(slide.current.number) · \(slide.current.title.isEmpty ? "Untitled" : slide.current.title)")
         if slide.next == nil {
@@ -291,7 +297,9 @@ private func rehearse(
     try await enter(start)
     if options.auto && !reconnect {
         control.arm(now: ProcessInfo.processInfo.systemUptime)
-        print("AUTO · Control-Option-P pauses · /arm after a manual override")
+        print("AUTO · Keep Keynote in front · Control-Option-P pauses · /arm after a manual override")
+    } else if !options.auto && options.keynote {
+        print("REHEARSAL · suggestions only · advance slides manually")
     }
     if reconnect {
         print("Fresh session · audio paused · /resume for suggestions or /arm for automatic playback")
@@ -402,6 +410,7 @@ private func rehearse(
                         : (options.remote ? "Connected · AgentCore text" : "Connected · local text"))
             }
             if cue {
+                writeLive(live.endLine())
                 if options.keynote {
                     let i = try visibleIndex(Keynote.read(Position.self))
                     lastRead = ProcessInfo.processInfo.systemUptime
@@ -427,6 +436,7 @@ private func rehearse(
                         throw Failure("Keynote did not confirm the expected slide. Automatic mode stopped.")
                     }
                     print("Automatic advance confirmed · slide \(expected)")
+                    explainCue(response)
                     // End a single-cue fixture immediately after the verified readback.
                     if audio != nil && ProcessInfo.processInfo.environment["SLIDEPILOT_TEST_DOCUMENT"] == deck.id {
                         return
@@ -434,17 +444,10 @@ private func rehearse(
                     try await enter(i)
                     continue
                 }
-                writeLive(live.endLine())
                 timing.cue(at: ProcessInfo.processInfo.systemUptime)
                 let next = session.slides[session.index + 1]
                 print("→ Suggested · slide \(next.number) \(terminalText(next.title)) · advance manually")
-                if options.transcript, let evidence = response.evidence {
-                    let marked = session.slides[session.index].context.marked
-                    if let why = evidence.explanation(marked: marked) { print("  \(why)") }
-                    print(
-                        options.mic
-                            ? "  Bedrock confirmed the current thought was complete." : "  Local text match.")
-                }
+                explainCue(response)
             }
         }
     }

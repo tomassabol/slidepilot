@@ -3,6 +3,17 @@ import XCTest
 @testable import SlidePilot
 
 final class ControlTests: XCTestCase {
+    func testTranscriptDoesNotChangePlaybackMode() throws {
+        let rehearsal = try Options(["rehearse", "--mic", "--transcript"])
+        XCTAssertFalse(rehearsal.auto)
+        XCTAssertTrue(rehearsal.transcript)
+        let auto = try Options(["present", "--auto", "--no-builds", "--transcript", "--notes", "talk.md"])
+        XCTAssertTrue(auto.mic && auto.auto && auto.transcript && auto.keynote)
+        XCTAssertFalse(try Options(["present", "--auto", "--no-builds"]).transcript)
+        XCTAssertThrowsError(try Options(["present", "--auto", "--transcript"]))
+        XCTAssertThrowsError(try Options(["rehearse", "--auto", "--transcript"]))
+    }
+
     func testAutoRequiresFreshUniqueCommandAndExpectedReadback() {
         var gate = AutoControl()
         XCTAssertFalse(gate.request(next: 2, audioLag: 0, now: 3))

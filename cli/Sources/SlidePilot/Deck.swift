@@ -108,6 +108,18 @@ struct Position: Decodable {
 }
 
 enum Keynote {
+    enum AdvanceResult: String {
+        case sent, unfocused, moved, stopped, changedDeck, unexpectedNext, timedTransition
+
+        static func parse(_ output: String) throws -> AdvanceResult {
+            guard let result = AdvanceResult(rawValue: output.trimmingCharacters(in: .whitespacesAndNewlines))
+            else {
+                throw Failure("Unknown Keynote response. Check the slide manually.")
+            }
+            return result
+        }
+    }
+
     // The read path only observes Keynote. The separate write path accepts one guarded advance.
     static let position = """
         const app = Application("Keynote")
@@ -126,29 +138,51 @@ enum Keynote {
             notes: text(() => s.presenterNotes())
         }))
         """
-    static func advance(document: String, from: Int, next: Int) throws {
+    static func advance(document: String, from: Int, next: Int, allowTerminal: Bool = false) throws
+        -> AdvanceResult
+    {
         // Use the expected destination, so a concurrent click cannot advance twice.
         let script = """
             function run(args) {
                 \(position)
-                if (!app.frontmost() || !state.playing || state.id !== args[0] || state.current !== Number(args[1]))
-                    throw Error("Presentation changed or Keynote is not frontmost.")
+                function check() {
+                    if (!app.playing()) return "stopped"
+                    if (String(app.documents[0].id()) !== args[0] || String(doc.id()) !== args[0]) return "changedDeck"
+                    if (doc.currentSlide.slideNumber() !== Number(args[1])) return "moved"
+                    if (app.frontmost()) return null
+                    if (args[3] === "terminal") {
+                        ObjC.import("AppKit")
+                        const active = $.NSWorkspace.sharedWorkspace.frontmostApplication
+                        if (ObjC.unwrap(active.bundleIdentifier) === "com.apple.Terminal") return null
+                    }
+                    return "unfocused"
+                }
+                const initial = check()
+                if (initial) return initial
                 const slides = doc.slides()
                 const target = slides.find(s => s.slideNumber() > state.current && !s.skipped())
-                if (!target || target.slideNumber() !== Number(args[2])) throw Error("Unexpected next slide.")
+                if (!target || target.slideNumber() !== Number(args[2])) return "unexpectedNext"
                 if (doc.currentSlide.transitionProperties().automaticTransition !== false)
-                    throw Error("Automatic or unknown slide transition.")
-                if (doc.currentSlide.slideNumber() !== state.current || !app.playing() || !app.frontmost())
-                    throw Error("Presentation changed.")
+                    return "timedTransition"
+                const finalCheck = check()
+                if (finalCheck) return finalCheck
                 doc.currentSlide = target
+                return "sent"
             }
             """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-l", "JavaScript", "-e", script, document, String(from), String(next)]
+        process.arguments = [
+            "-l", "JavaScript", "-e", script, document, String(from), String(next),
+            allowTerminal ? "terminal" : "keynote",
+        ]
+        let output = Pipe()
+        process.standardOutput = output
         try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Failure("Advance unconfirmed. Use manual controls.") }
+        return try AdvanceResult.parse(String(decoding: data, as: UTF8.self))
     }
 
     static func read<T: Decodable>(_ type: T.Type) throws -> T {

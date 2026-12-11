@@ -70,6 +70,8 @@ Only use this experimental mode after rehearsing a linear deck with no builds or
 
 Use `./scripts/remote.sh present --auto --no-builds --notes talk.md --transcript` to see live words and cue explanations during automatic playback. The microphone starts automatically. Keep Keynote in front while speaking. A fresh session waits for new speech and never acts on a previous rehearsal suggestion.
 
+For windowed playback, add `--allow-terminal` to let Apple Terminal have focus while you read the transcript. This applies to any Apple Terminal window. The same Keynote document must still be playing on the expected slide. If another app has focus at the cue, SlidePilot drops that cue and keeps listening. Bring Keynote or the allowed terminal forward and repeat the ending.
+
 - **Control-Option-P** pauses automatic playback globally. Use /pause in the terminal for either mode. A pause stops audio and invalidates outstanding decisions.
 - **/resume** resumes suggestions. **/arm** explicitly enables automatic advancement again. A manual click disarms automatic control.
 - The CLI checks deck identity, playback, focus, cue age, a two-second minimum dwell and the expected visible destination. It sets that specific slide once. Missing or unexpected readback stops the session. It never advances past the final slide.
@@ -94,7 +96,7 @@ Remote sessions and service calls incur charges. The CLI sends microphone audio,
 
 ## Matching, limits and tests
 
-The runtime commits stable partial words and final words once. The baseline requires the final word and ordered coverage of at least 75% of the last eight words, with at least three words of context. In audio mode Bedrock also evaluates paraphrases when enough distinctive concepts have appeared in order near the end. If the last three spoken words match a phrase inside the final 15 words of the notes and more scripted words follow, the paraphrase check waits for more speech. A closing-word match takes priority. Markers use only the stricter closing-word test.
+The runtime commits stable partial words and final words once. The baseline requires the final word and ordered coverage of at least 75% of the last eight words, with at least three words of context. In audio mode Bedrock also evaluates paraphrases when enough distinctive concepts have appeared in order near the end. The paraphrase check waits when a fragment ends in a connector like “and” or “when” or when three of its last four words align with an unfinished phrase in the final 15 words of the notes. A closing-word match takes priority. Markers use only the stricter closing-word test.
 
 Bedrock can confirm a completed transition, preview or question as the final point of a slide. Every microphone advance requires model approval. Diagram-only slides without spoken context need manual control.
 

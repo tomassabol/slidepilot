@@ -71,7 +71,7 @@ final class KeynoteSmokeTests: XCTestCase {
             XCTAssertTrue(trace.contains("Automatic advance confirmed · slide 2"))
             XCTAssertFalse(trace.contains("auto disarmed"))
         } else {
-            try Keynote.advance(document: identifier, from: 1, next: 2)
+            XCTAssertEqual(try Keynote.advance(document: identifier, from: 1, next: 2), .sent)
         }
         Thread.sleep(forTimeInterval: 0.5)
         let position = try Keynote.read(Position.self)

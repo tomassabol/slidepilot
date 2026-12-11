@@ -40,15 +40,19 @@ export function atEnding(notes: string, speech: string) {
   return endingMatch(notes, speech) !== undefined;
 }
 
-// Stable Transcribe chunks can stop mid-clause. If the speaker is still
-// reading the scripted ending verbatim, wait for the rest before judging
-// a possible paraphrase. The closing-word match always takes priority.
+// Stable chunks can stop mid-clause, including a misheard connector
+// ("result and" instead of "result when"). Only gate the paraphrase path.
+const connectors = new Set("and or but because when while if unless although that which".split(" "));
 function insideEnding(notes: string, speech: string) {
-  const tail = words(speech).slice(-3);
-  if (tail.length < 3) return false;
+  const spoken = words(speech);
   const ending = words(notes).slice(-15);
+  const last = spoken.at(-1);
+  if (last && connectors.has(last) && last !== ending.at(-1)) return true;
+  const tail = spoken.slice(-4);
+  if (tail.length < 3) return false;
   for (let i = ending.length - tail.length; i >= 0; i--) {
-    if (tail.every((word, j) => word === ending[i + j])) {
+    // Three aligned words tolerate one substitution in a four-word chunk.
+    if (tail.filter((word, j) => word === ending[i + j]).length >= 3) {
       return i + tail.length < ending.length;
     }
   }

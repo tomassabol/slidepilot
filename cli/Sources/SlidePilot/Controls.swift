@@ -56,6 +56,11 @@ struct AutoControl {
         pending = nil
     }
 
+    // Keynote rejected the cue before any write. Never replay it.
+    mutating func cancelRequest() {
+        pending = nil
+    }
+
     mutating func request(next: Int?, audioLag: Int, now: Double) -> Bool {
         guard armed, pending == nil, let next, now - entered >= 2,
             (0...32000).contains(audioLag)

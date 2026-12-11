@@ -6,12 +6,13 @@ private let help = """
     SlidePilot · voice-controlled Keynote
       slidepilot doctor
       slidepilot inspect [--script FILE | --notes FILE]
-      slidepilot present --auto --no-builds [--remote] [--notes FILE] [--transcript]
+      slidepilot present --auto --no-builds [--remote] [--notes FILE] [--transcript] [--allow-terminal]
       slidepilot demo [--remote]
       slidepilot probe --pcm FILE [--remote]
       slidepilot rehearse [--script FILE | --sample | --notes FILE] [--mic] [--remote] [--transcript]
 
     --transcript shows recognized words and cue evidence in terminal scrollback.
+    --allow-terminal also permits automatic advances while Apple Terminal has focus.
     Default source is the front Keynote presentation. Enter spoken lines in text mode.
     --remote uses the deployed AgentCore runtime. Otherwise connect to localhost.
     --mic sends audio and slide context to AWS. Use /pause and /resume during breaks.
@@ -29,6 +30,7 @@ struct Options {
     var sample = false
     var auto = false
     var noBuilds = false
+    var allowTerminal = false
     var keynote: Bool { !sample && script == nil }
 
     init(_ args: [String]) throws {
@@ -48,6 +50,7 @@ struct Options {
                 mic = true
             case "--auto" where command == "present": auto = true
             case "--no-builds" where command == "present": noBuilds = true
+            case "--allow-terminal" where command == "present": allowTerminal = true
             case "--remote": remote = true
             case "--sample" where command == "rehearse": sample = true
             case "--transcript" where command == "rehearse" || command == "present": transcript = true
@@ -203,7 +206,8 @@ private func rehearse(
     let audio = try options.pcm.map(loadPCM)
     var playback: Task<Void, Never>?
     var session = try Session(
-        deck: deck, mode: options.mic ? "mic" : "text", metrics: options.mic && (!options.auto || options.transcript),
+        deck: deck, mode: options.mic ? "mic" : "text",
+        metrics: options.mic && (!options.auto || options.transcript),
         transcript: options.transcript)
     var live = LiveTranscript()
     func writeLive(_ output: String) {
@@ -295,9 +299,10 @@ private func rehearse(
     }
     let start = options.keynote ? try visibleIndex(Keynote.read(Position.self)) : session.index
     try await enter(start)
+    let focusTarget = options.allowTerminal ? "Keynote or Terminal" : "Keynote"
     if options.auto && !reconnect {
         control.arm(now: ProcessInfo.processInfo.systemUptime)
-        print("AUTO · Keep Keynote in front · Control-Option-P pauses · /arm after a manual override")
+        print("AUTO · Keep \(focusTarget) in front · Control-Option-P pauses · /arm after a manual override")
     } else if !options.auto && options.keynote {
         print("REHEARSAL · suggestions only · advance slides manually")
     }
@@ -426,8 +431,34 @@ private func rehearse(
                         now: ProcessInfo.processInfo.systemUptime)
                 {
                     let expected = session.slides[session.index + 1].number
-                    try Keynote.advance(
-                        document: deck.id, from: session.slides[session.index].number, next: expected)
+                    let result = try Keynote.advance(
+                        document: deck.id, from: session.slides[session.index].number, next: expected,
+                        allowTerminal: options.allowTerminal)
+                    switch result {
+                    case .unfocused:
+                        control.cancelRequest()
+                        print(
+                            "Hold · Bring \(focusTarget) forward and repeat the ending. The old cue was discarded."
+                        )
+                        explainCue(response)
+                        try await enter(session.index, reset: true)
+                        continue
+                    case .moved:
+                        control.disarm()
+                        let actual = try visibleIndex(Keynote.read(Position.self))
+                        lastRead = ProcessInfo.processInfo.systemUptime
+                        try await enter(actual)
+                        continue
+                    case .stopped:
+                        print("Keynote playback stopped.")
+                        return
+                    case .changedDeck: throw Failure("Active Keynote deck changed. Automatic mode stopped.")
+                    case .unexpectedNext:
+                        throw Failure("The next visible slide changed. Check the deck before restarting.")
+                    case .timedTransition:
+                        throw Failure("Automatic or unknown slide transition. Use manual controls.")
+                    case .sent: break
+                    }
                     // Never retry. An ambiguous transition ends the session.
                     try await Task.sleep(for: .milliseconds(500))
                     let i = try visibleIndex(Keynote.read(Position.self))

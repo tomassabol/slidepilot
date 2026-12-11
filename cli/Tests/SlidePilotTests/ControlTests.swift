@@ -9,9 +9,42 @@ final class ControlTests: XCTestCase {
         XCTAssertTrue(rehearsal.transcript)
         let auto = try Options(["present", "--auto", "--no-builds", "--transcript", "--notes", "talk.md"])
         XCTAssertTrue(auto.mic && auto.auto && auto.transcript && auto.keynote)
+        XCTAssertFalse(auto.allowTerminal)
+        XCTAssertTrue(try Options(["present", "--auto", "--no-builds", "--allow-terminal"]).allowTerminal)
+        XCTAssertThrowsError(try Options(["rehearse", "--allow-terminal"]))
         XCTAssertFalse(try Options(["present", "--auto", "--no-builds"]).transcript)
         XCTAssertThrowsError(try Options(["present", "--auto", "--transcript"]))
         XCTAssertThrowsError(try Options(["rehearse", "--auto", "--transcript"]))
+    }
+
+    func testNoWriteOnFocusLossAllowsOnlyFreshCue() throws {
+        var gate = AutoControl()
+        gate.arm(now: 0)
+        XCTAssertTrue(gate.request(next: 2, audioLag: 0, now: 3))
+        XCTAssertEqual(try Keynote.AdvanceResult.parse("unfocused\n"), .unfocused)
+        gate.cancelRequest()
+        XCTAssertNil(gate.pending)
+        XCTAssertTrue(gate.armed)
+        var session = try Session(deck: .demo, mode: "mic")
+        let previous = session.enter(0)
+        let fresh = session.enter(0)
+        _ = session.accept(
+            Response(
+                type: "ready", connection: session.connection, visit: fresh.visit,
+                action: nil, offset: nil), samples: 100)
+        XCTAssertFalse(
+            session.accept(
+                Response(
+                    type: "decision", connection: session.connection,
+                    visit: previous.visit, action: "advance", offset: 100), samples: 100))
+        XCTAssertTrue(
+            session.accept(
+                Response(
+                    type: "decision", connection: session.connection,
+                    visit: fresh.visit, action: "advance", offset: 200), samples: 200))
+        XCTAssertTrue(gate.request(next: 2, audioLag: 0, now: 5))
+        XCTAssertEqual(try Keynote.AdvanceResult.parse("sent\n"), .sent)
+        XCTAssertThrowsError(try Keynote.AdvanceResult.parse(""))
     }
 
     func testAutoRequiresFreshUniqueCommandAndExpectedReadback() {

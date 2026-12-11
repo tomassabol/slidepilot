@@ -16,6 +16,25 @@ test("a mention or pause is insufficient, closing sentence matches", () => {
   assert.equal(atEnding(current.text, "That decouples producers from consumers!"), true);
 });
 
+test("high coverage mid-transition waits for the closing words regardless of chunk boundaries", async () => {
+  const start = "Workers manage requests, process refunds, collect payments and handle returns. " +
+    "These operations can give us a very strange result";
+  const end = "when we put an agent in front of it";
+  const text = start + " " + end;
+  const cues: number[] = [];
+  const checked: string[] = [];
+  const tracker = new Tracker({ ...slide, mode: "mic", current: { ...current, marked: false, text } }, 0,
+    async (_, speech) => { checked.push(speech); return true; }, offset => cues.push(offset));
+  await tracker.hear(start, 100000);
+  await tracker.hear("when", 160000);
+  await tracker.hear("we put an agent", 220000);
+  assert.deepEqual(checked, []);
+  await tracker.hear("in front of it", 235000);
+  await tracker.hear("Next slide", 270000);
+  assert.deepEqual(checked, [text]);
+  assert.deepEqual(cues, [235000]);
+});
+
 test("combine segments and emit once, ignoring speech from an earlier slide", async () => {
   const cues: number[] = [];
   const tracker = new Tracker(slide, 2, async () => true, offset => cues.push(offset));

@@ -92,7 +92,9 @@ Remote sessions and service calls incur charges. The CLI sends microphone audio,
 
 ## Matching, limits and tests
 
-The runtime commits stable partial words and final words once. The baseline requires the final word and ordered coverage of at least 75% of the last eight words, with at least three words of context. In audio mode Bedrock also evaluates paraphrases when enough distinctive concepts have appeared in order near the end. Markers use only the stricter closing-word test. Every microphone advance requires model approval. Diagram-only slides without spoken context need manual control.
+The runtime commits stable partial words and final words once. The baseline requires the final word and ordered coverage of at least 75% of the last eight words, with at least three words of context. In audio mode Bedrock also evaluates paraphrases when enough distinctive concepts have appeared in order near the end. If the last three spoken words match a phrase inside the final 15 words of the notes and more scripted words follow, the paraphrase check waits for more speech. A closing-word match takes priority. Markers use only the stricter closing-word test.
+
+Bedrock can confirm a completed transition, preview or question as the final point of a slide. Every microphone advance requires model approval. Diagram-only slides without spoken context need manual control.
 
 ~~~sh
 swift test --package-path cli

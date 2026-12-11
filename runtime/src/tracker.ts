@@ -40,6 +40,21 @@ export function atEnding(notes: string, speech: string) {
   return endingMatch(notes, speech) !== undefined;
 }
 
+// Stable Transcribe chunks can stop mid-clause. If the speaker is still
+// reading the scripted ending verbatim, wait for the rest before judging
+// a possible paraphrase. The closing-word match always takes priority.
+function insideEnding(notes: string, speech: string) {
+  const tail = words(speech).slice(-3);
+  if (tail.length < 3) return false;
+  const ending = words(notes).slice(-15);
+  for (let i = ending.length - tail.length; i >= 0; i--) {
+    if (tail.every((word, j) => word === ending[i + j])) {
+      return i + tail.length < ending.length;
+    }
+  }
+  return false;
+}
+
 // Distinctive content words provide a second route to Bedrock for paraphrases.
 // Track ordered coverage separately from the short transcript sent for inference.
 const fillers = new Set("this that them have will with each when where from they into other more what then about just only your there".split(" "));
@@ -106,7 +121,7 @@ export class Tracker {
         } else {
           if (this.visit.mode !== "mic" || cue.marked || offset - this.lastSemantic < 48000) continue;
           const { coverage, terms, nearEnd } = progress(cue.text, this.history);
-          if (!nearEnd) continue;
+          if (!nearEnd || insideEnding(cue.text, speech)) continue;
           evidence = { reason: "coverage", coverage, terms };
           this.lastSemantic = offset;
         }

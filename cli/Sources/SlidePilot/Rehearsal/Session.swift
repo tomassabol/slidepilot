@@ -1,32 +1,5 @@
 import Foundation
 
-struct Visit: Encodable {
-    let type = "slide"
-    let version = 1
-    let mode: String
-    let connection: String
-    let visit: Int
-    let current: Context
-    let next: Context?
-    let metrics: Bool
-    let transcript: Bool
-}
-
-struct Response: Decodable {
-    let type: String
-    let connection: String
-    let visit: Int
-    let action: String?
-    let offset: Int?
-    var text: String? = nil
-    var evidence: CueEvidence? = nil
-    var unavailable: Bool? = nil
-    var approved: Bool? = nil
-    var latencyMs: Int? = nil
-    var inputTokens: Int? = nil
-    var outputTokens: Int? = nil
-}
-
 struct Session {
     let slides: [Slide]
     let metrics: Bool
@@ -49,6 +22,13 @@ struct Session {
         index = i
     }
 
+    var current: Slide { slides[index] }
+    var next: Slide? { slides.indices.contains(index + 1) ? slides[index + 1] : nil }
+
+    func owns(_ response: Response) -> Bool {
+        response.connection == connection && response.visit == visit
+    }
+
     mutating func enter(_ i: Int) -> Visit {
         index = i
         visit += 1
@@ -56,20 +36,28 @@ struct Session {
         suggested = false
         return Visit(
             mode: mode, connection: connection, visit: visit, current: slides[i].context,
-            next: i + 1 < slides.count ? slides[i + 1].context : nil, metrics: metrics, transcript: transcript)
+            next: next?.context, metrics: metrics, transcript: transcript)
     }
 
     mutating func accept(_ response: Response, samples: Int) -> Bool {
-        guard response.connection == connection, response.visit == visit else { return false }
+        guard owns(response) else { return false }
         if response.type == "ready" {
             ready = true
             return false
         }
-        guard ready, !suggested, index + 1 < slides.count, response.type == "decision",
+        guard ready, !suggested, next != nil, response.type == "decision",
             response.action == "advance", let offset = response.offset,
-            offset >= 0, offset <= samples, offset >= samples - 16000 * 4
+            offset >= 0, offset <= samples, offset >= samples - PCM.sampleRate * 4
         else { return false }
         suggested = true
         return true
     }
+}
+
+extension Session {
+    func transcriptMessage(_ text: String) -> Transcript {
+        Transcript(connection: connection, visit: visit, text: text)
+    }
+
+    var pauseMessage: Pause { Pause(connection: connection, visit: visit) }
 }

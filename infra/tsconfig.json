@@ -1,6 +1,10 @@
 {
   "compilerOptions": {
-    "strict": true, "target":"ES2023", "module": "NodeNext", "outDir": "dist", "skipLibCheck": true
+    "strict": true,
+    "target": "ES2023",
+    "module": "NodeNext",
+    "outDir": "dist",
+    "skipLibCheck": true
   },
-  "include": ["*.ts"]
+  "include": ["app.ts", "stacks", "constructs", "config", "tests"]
 }

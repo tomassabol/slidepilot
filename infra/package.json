@@ -3,12 +3,13 @@
   "private": true,
   "scripts": {
     "build": "tsc",
+    "test": "npm run build && node --test dist/tests/*.test.js",
     "synth": "npm run build && cdk synth --quiet",
     "deploy": "npm run build && cdk deploy --outputs-file cdk.out/outputs.json",
     "destroy": "cdk destroy"
   },
   "dependencies": {
-    "aws-cdk-lib": "^2.240.0",
+    "aws-cdk-lib": "^2.279.0",
     "constructs": "^10.4.0"
   },
   "devDependencies": {

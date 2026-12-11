@@ -8,6 +8,47 @@ final class KeynoteSmokeTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["SLIDEPILOT_KEYNOTE_TEST"] == "1" else {
             throw XCTSkip("Opt-in test opens a disposable Keynote presentation.")
         }
+        let identifier = try createDeck()
+        defer {
+            _ = try? script(
+                """
+                on run args
+                    tell application "Keynote"
+                        set d to first document whose id is (item 1 of args)
+                        if playing and (id of front document) is (item 1 of args) then stop d
+                        close d saving no
+                    end tell
+                end run
+                """, args: [identifier])
+        }
+        try waitForPlayback(document: identifier, slide: 1)
+        let deck = try Keynote.readDeck()
+        XCTAssertEqual(deck.id, identifier)
+        XCTAssertEqual(deck.visible.map(\.number), [1, 2, 3])
+        XCTAssertEqual(
+            deck.visible.first?.notes,
+            "Each consumer subscribes independently. This decouples producers from consumers.")
+        if let file = ProcessInfo.processInfo.environment["SLIDEPILOT_TEST_PCM"] {
+            try presentSample(file, document: identifier)
+        } else {
+            XCTAssertEqual(try Keynote.advance(document: identifier, from: 1, next: 2), .sent)
+        }
+        try waitForPlayback(document: identifier, slide: 2)
+        XCTAssertEqual(try XCTUnwrap(deck.visible.dropFirst().first).notes, "Another test ending for SlidePilot.")
+    }
+
+    private func waitForPlayback(document: String, slide: Int) throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        repeat {
+            let position = try Keynote.readPosition()
+            guard position.id == document else { throw Failure("Disposable deck lost focus.") }
+            if position.playing && position.current == slide { return }
+            Thread.sleep(forTimeInterval: 0.1)
+        } while ContinuousClock.now < deadline
+        throw Failure("Timed out waiting for slide \(slide).")
+    }
+
+    private func createDeck() throws -> String {
         let source = """
             tell application "Keynote"
                 if playing then error "An existing show is playing."
@@ -31,65 +72,33 @@ final class KeynoteSmokeTests: XCTestCase {
                 end try
             end tell
             """
-        let identifier = try script(source)
-        defer {
-            _ = try? script(
-                """
-                on run args
-                    tell application "Keynote"
-                        set d to first document whose id is (item 1 of args)
-                        if playing and (id of front document) is (item 1 of args) then stop d
-                        close d saving no
-                    end tell
-                end run
-                """, args: [identifier])
-        }
-        Thread.sleep(forTimeInterval: 1.5)
-        let deck = try Keynote.read(Deck.self)
-        XCTAssertEqual(deck.id, identifier)
-        XCTAssertEqual(deck.visible.map(\.number), [1, 2, 3])
-        XCTAssertEqual(
-            deck.visible.first?.notes,
-            "Each consumer subscribes independently. This decouples producers from consumers.")
-        XCTAssertTrue(try Keynote.read(Position.self).playing)
-        if let file = ProcessInfo.processInfo.environment["SLIDEPILOT_TEST_PCM"] {
-            let child = Process()
-            let binary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .appendingPathComponent("../../.build/debug/slidepilot").standardizedFileURL
-            child.executableURL = binary
-            child.environment = ProcessInfo.processInfo.environment.merging([
-                "SLIDEPILOT_TEST_DOCUMENT": identifier
-            ]) { _, b in b }
-            child.arguments = ["present", "--auto", "--no-builds", "--remote", "--pcm", file]
-            let output = Pipe()
-            child.standardOutput = output
-            try child.run()
-            child.waitUntilExit()
-            let trace = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            print(trace)
-            XCTAssertEqual(child.terminationStatus, 0)
-            XCTAssertTrue(trace.contains("Automatic advance confirmed · slide 2"))
-            XCTAssertFalse(trace.contains("auto disarmed"))
-        } else {
-            XCTAssertEqual(try Keynote.advance(document: identifier, from: 1, next: 2), .sent)
-        }
-        Thread.sleep(forTimeInterval: 0.5)
-        let position = try Keynote.read(Position.self)
-        XCTAssertEqual(position.current, 2)
-        XCTAssertTrue(position.playing)
-        XCTAssertEqual(deck.visible[1].notes, "Another test ending for SlidePilot.")
+        return try script(source)
+    }
+
+    private func presentSample(_ file: String, document identifier: String) throws {
+        let child = Process()
+        let binary = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../.build/debug/slidepilot").standardizedFileURL
+        child.executableURL = binary
+        child.environment = ProcessInfo.processInfo.environment.merging([
+            "SLIDEPILOT_TEST_DOCUMENT": identifier
+        ]) { _, b in b }
+        child.arguments = ["present", "--auto", "--no-builds", "--remote", "--pcm", file]
+        let output = Pipe()
+        child.standardOutput = output
+        try child.run()
+        let trace = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        child.waitUntilExit()
+        print(trace)
+        XCTAssertEqual(child.terminationStatus, 0)
+        XCTAssertTrue(trace.contains("Automatic advance confirmed · slide 2"))
+        XCTAssertFalse(trace.contains("auto disarmed"))
     }
 
     private func script(_ source: String, args: [String] = []) throws -> String {
-        let task = Process()
-        let pipe = Pipe()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        task.arguments = ["-e", source] + args
-        task.standardOutput = pipe
-        try task.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
-        guard task.terminationStatus == 0 else { throw Failure("Keynote fixture failed.") }
+        let data = try runProcess(
+            "/usr/bin/osascript", arguments: ["-e", source] + args,
+            failure: "Keynote fixture failed.")
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

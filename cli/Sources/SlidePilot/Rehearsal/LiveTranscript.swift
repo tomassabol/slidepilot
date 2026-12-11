@@ -8,14 +8,7 @@ func terminalText(_ value: String) -> String {
     return scalarText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
 }
 
-struct CueEvidence: Decodable {
-    let reason: String
-    let matches: Int?
-    let total: Int?
-    let ending: String?
-    let coverage: Double?
-    let terms: [String]?
-
+extension CueEvidence {
     func explanation(marked: Bool) -> String? {
         switch reason {
         case "closing_words":
@@ -31,7 +24,7 @@ struct CueEvidence: Decodable {
     }
 }
 
-// Print stable words as they arrive. Keep only the line length, never a transcript buffer.
+// Retain only the line length so speech does not accumulate in memory.
 struct LiveTranscript {
     private var length = 0
 
@@ -42,8 +35,7 @@ struct LiveTranscript {
     }
 
     mutating func render(_ message: Response, in session: Session) -> String {
-        guard session.transcript, session.ready, message.connection == session.connection,
-            message.visit == session.visit
+        guard session.transcript, session.ready, session.owns(message)
         else { return "" }
         if message.type == "transcript", let text = message.text {
             let fragment = terminalText(text)
@@ -59,7 +51,7 @@ struct LiveTranscript {
         }
         guard message.type == "assessment", message.approved == false else { return "" }
         let status = message.unavailable == true ? "Bedrock unavailable" : "Bedrock did not confirm the ending"
-        let detail = message.evidence?.explanation(marked: session.slides[session.index].context.marked)
+        let detail = message.evidence?.explanation(marked: session.current.context.marked)
         return endLine() + "Hold · \(status)\n" + (detail.map { "  \($0)\n" } ?? "")
     }
 }

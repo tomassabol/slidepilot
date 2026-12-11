@@ -4,6 +4,16 @@ SlidePilot follows a Keynote talk from a Mac. In rehearsal, you click as usual a
 
 ![SlidePilot architecture](slidepilot-aws.png)
 
+## Where to make changes
+
+| Area | Start here |
+| --- | --- |
+| CLI commands and deck sources | [App.swift](cli/Sources/SlidePilot/App.swift) dispatches commands. [Commands](cli/Sources/SlidePilot/Commands) parses options and prepares the show. [Deck](cli/Sources/SlidePilot/Deck) handles Markdown and slide context. |
+| Rehearsal and automatic playback | [Rehearsal.swift](cli/Sources/SlidePilot/Rehearsal/Rehearsal.swift) processes events in order. [Keynote](cli/Sources/SlidePilot/Keynote) checks and confirms slide changes. [Audio](cli/Sources/SlidePilot/Audio) handles microphone and sample input. |
+| WebSocket protocol | Keep [Swift messages](cli/Sources/SlidePilot/Runtime/Messages.swift) and [runtime commands](runtime/src/protocol.ts) in sync. [Connection](runtime/src/connection.ts) owns the active visit and filters stale results. |
+| Speech and cue matching | [AWS adapters](runtime/src/aws) connect Transcribe and Bedrock. [AudioTimeline](runtime/src/speech/audio.ts) tracks sample offsets across pauses. [Matching](runtime/src/matching) scores endings and schedules model checks. |
+| Deployment | [app.ts](infra/app.ts) registers the [stack](infra/stacks/slide-pilot-stack.ts). Each [construct](infra/constructs) owns one of the runtime bundle, execution role, or AgentCore runtime. [Inference profile settings](infra/config/inference-profile.ts) define model access. |
+
 ## Build and try the offline demo
 
 Use macOS 14+, Swift 5.10+ and Node.js 22. From this checkout run the following.
@@ -72,20 +82,21 @@ Use `./scripts/remote.sh present --auto --no-builds --notes talk.md --transcript
 
 For windowed playback, add `--allow-terminal` to let Apple Terminal have focus while you read the transcript. This applies to any Apple Terminal window. The same Keynote document must still be playing on the expected slide. If another app has focus at the cue, SlidePilot drops that cue and keeps listening. Bring Keynote or the allowed terminal forward and repeat the ending.
 
-- **Control-Option-P** pauses automatic playback globally. Use /pause in the terminal for either mode. A pause stops audio and invalidates outstanding decisions.
+- **Control-Option-P** pauses automatic playback globally. Use /pause in the terminal for either mode. A pause stops audio and invalidates outstanding decisions. If the event queue fills, the CLI stops the session and reports a backlog. Restart the session before continuing.
 - **/resume** resumes suggestions. **/arm** explicitly enables automatic advancement again. A manual click disarms automatic control.
 - The CLI checks deck identity, playback, focus, cue age, a two-second minimum dwell and the expected visible destination. It sets that specific slide once. Missing or unexpected readback stops the session. It never advances past the final slide.
 - Two retry attempts are available for transient remote Keynote transport failures. A new session starts paused. Audio is never replayed. A long-running connection renews after 57 minutes. Other failures leave Keynote under manual control.
 
 ## Deployment and cost
 
-The CDK stack targets eu-west-1. It packages a single Node.js 22 entry point for AgentCore, with one execution role. It uses Amazon Transcribe Streaming and the EU Nova Micro inference profile, which can route inference within the EU. Verify regional access and CDK bootstrap before deploying into a new account. Run bootstrap only if the account and Region have not been prepared.
+The CDK stack targets eu-west-1. The infrastructure tests synthesize the stack locally and check the runtime identity, output and execution permissions. It packages a single Node.js 22 entry point for AgentCore, with one execution role. It uses Amazon Transcribe Streaming and the EU Nova Micro inference profile, which can route inference within the EU. Verify regional access and CDK bootstrap before deploying into a new account. Run bootstrap only if the account and Region have not been prepared.
 
 ~~~sh
 export AWS_REGION=eu-west-1
 export AWS_PROFILE=your-profile
 npm --prefix runtime ci
 npm --prefix infra ci
+npm --prefix infra test
 npm --prefix infra run synth
 npm --prefix infra run deploy -- --profile "$AWS_PROFILE" --region "$AWS_REGION"
 ~~~
@@ -115,3 +126,7 @@ SLIDEPILOT_KEYNOTE_TEST=1 swift test --package-path cli --filter KeynoteSmokeTes
 For the complete AWS-to-Keynote test run **./scripts/test-live.sh** after deploying and selecting your AWS profile. It uses macOS speech synthesis and ffmpeg, briefly takes over the screen, checks a real automatic advance and closes its disposable deck. Let it finish without clicking or exiting playback. The microphone stays off.
 
 [Implementation and evaluation plan](PLAN.md) · [Editable architecture](slidepilot-aws.excalidraw)
+
+## License
+
+SlidePilot is available under the [MIT License](LICENSE).

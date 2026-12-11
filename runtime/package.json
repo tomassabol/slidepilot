@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/local.js",
-    "test": "npm run build && node --test dist/*.test.js"
+    "test": "npm run build && node --test dist/tests/*.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1000.0",

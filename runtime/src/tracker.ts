@@ -1,7 +1,7 @@
 export type Context = { number: number; title: string; text: string; marked: boolean };
 export type Visit = {
   type: "slide"; version: 1; mode: "text" | "mic";
-  connection: string; visit: number; current: Context; next?: Context;
+  connection: string; visit: number; metrics?: boolean; current: Context; next?: Context;
 };
 
 function isContext(c: any): c is Context {
@@ -35,20 +35,54 @@ export function atEnding(notes: string, speech: string) {
   return matches >= Math.ceil(cue.length * 0.75);
 }
 
-export type Judge = (visit: Visit, speech: string) => Promise<boolean>;
+// Distinctive content words provide a second route to Bedrock for paraphrases.
+// Track ordered coverage separately from the short transcript sent for inference.
+const fillers = new Set("this that them have will with each when where from they into other more what then about just only your there".split(" "));
+function concepts(text: string) {
+  return words(text).filter(w => (w.length >= 4 || /\d/.test(w) || ["aws","sqs","api"].includes(w)) && !fillers.has(w));
+}
+
+export function progress(notes: string, speech: string) {
+  const script = concepts(notes).slice(-180);
+  const recent = concepts(speech).slice(-300);
+  if (script.length < 4) return { coverage: 0, nearEnd: false };
+  // Longest ordered subsequence. Weight uncommon technical terms more heavily.
+  const weights = script.map(w => w.length >= 8 || /\d/.test(w) ? 2 : 1);
+  const scores = new Uint16Array(script.length + 1);
+  for (const word of recent) {
+    let diagonal = 0;
+    for (let i = 0; i < script.length; i++) {
+      const before = scores[i+1]!;
+      scores[i+1] = Math.max(before, scores[i]!, word === script[i] ? diagonal + weights[i]! : 0);
+      diagonal = before;
+    }
+  }
+  const closing = new Set(script.slice(-4));
+  const tail = new Set(recent.slice(-9).filter(word => closing.has(word)));
+  const coverage = scores[script.length]! / weights.reduce((sum,w) => sum + w, 0);
+  return { coverage, nearEnd: coverage >= 0.6 && tail.size >= 2 && recent.length >= script.length * 0.85 };
+}
+
+export type Usage = { inputTokens: number; outputTokens: number };
+export type Judge = (visit: Visit, speech: string, usage: (u: Usage) => void) => Promise<boolean>;
+export type Assessment = Usage & { reason: string; latencyMs: number; approved: boolean };
 
 export class Tracker {
   private recent = "";
   private busy = false;
+  private lastSemantic = -Infinity;
+  private history = "";
   private suggested = false;
   private pending?: { speech: string; offset: number };
 
   constructor(readonly visit: Visit, readonly start: number, private judge: Judge,
-              private suggest: (offset: number) => void) {}
+              private suggest: (offset: number) => void,
+              private assess: (a: Assessment) => void = () => {}) {}
 
   async hear(text: string, offset: number) {
     if (this.suggested || !this.visit.next || offset < this.start) return;
     this.recent = (this.recent + " " + text).trim().slice(-1200);
+    this.history = (this.history + " " + text).slice(-4500);
     this.pending = { speech: this.recent, offset };
     if (this.busy) return;
     this.busy = true;
@@ -56,8 +90,26 @@ export class Tracker {
       while (this.pending && !this.suggested) {
         const { speech, offset } = this.pending;
         this.pending = undefined;
-        if (!atEnding(this.visit.current.text, speech)) continue;
-        if (await this.judge(this.visit, speech)) {
+        const cue = this.visit.current;
+        const exact = atEnding(cue.text, speech);
+        // Model checks on paraphrases are rate-limited. Never relax an explicit marker.
+        if (!exact) {
+          if (this.visit.mode !== "mic" || cue.marked || offset - this.lastSemantic < 48000 ||
+              !progress(cue.text, this.history).nearEnd) continue;
+          this.lastSemantic = offset;
+        }
+        const start = performance.now();
+        let usage: Usage = { inputTokens: 0, outputTokens: 0 };
+        let approved = false;
+        try {
+          approved = await this.judge(this.visit, speech, u => { usage = u; });
+        } catch (error) {
+          if (!(error instanceof Error && ["AbortError", "TimeoutError", "ThrottlingException"].includes(error.name))) throw error;
+          // Transient inference failures hold this slide and keep the audio stream alive.
+        }
+        this.assess({ ...usage, approved, reason: exact ? "closing_words" : "coverage",
+                      latencyMs: Math.round(performance.now()-start) });
+        if (approved) {
           this.suggested = true;
           this.suggest(offset);
         }

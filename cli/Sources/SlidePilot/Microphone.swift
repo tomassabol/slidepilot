@@ -10,20 +10,28 @@ final class Microphone {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
-              let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
-                                      channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: format, to: pcm) else {
+            let pcm = AVAudioFormat(
+                commonFormat: .pcmFormatInt16, sampleRate: 16000,
+                channels: 1, interleaved: true),
+            let converter = AVAudioConverter(from: format, to: pcm)
+        else {
             throw Failure("No compatible default microphone.")
         }
         var pending = Data()
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             let count = ceil(Double(buffer.frameLength) * 16000 / format.sampleRate) + 128
             guard let output = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: AVAudioFrameCount(count))
-            else { emit(nil); return }
+            else {
+                emit(nil)
+                return
+            }
             var supplied = false
             var error: NSError?
             let status = converter.convert(to: output, error: &error) { _, flag in
-                if supplied { flag.pointee = .noDataNow; return nil }
+                if supplied {
+                    flag.pointee = .noDataNow
+                    return nil
+                }
                 supplied = true
                 flag.pointee = .haveData
                 return buffer

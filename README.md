@@ -1,10 +1,12 @@
 # SlidePilot
 
-SlidePilot follows a Keynote rehearsal and suggests a manual slide change when you finish the current thought. The first prototype runs on macOS 14+ with Swift 5.10+ and Node.js 22+. It never sends navigation commands.
+SlidePilot follows a Keynote talk from a Mac. In rehearsal, you click as usual and the CLI measures when it would have changed slides. In automatic mode, the CLI advances one visible slide when it detects the end of your thought.
 
-## Try it locally
+![SlidePilot architecture](slidepilot-aws.png)
 
-From the repository root, build both components and run three simulated slides.
+## Build and try the offline demo
+
+Use macOS 14+, Swift 5.10+ and Node.js 22. From this checkout run the following.
 
 ~~~sh
 npm --prefix runtime ci
@@ -13,26 +15,16 @@ swift build --package-path cli
 ./scripts/demo.sh
 ~~~
 
-The demo starts a temporary loopback server and sends two scripted endings over WebSocket. Expect two suggestions followed by a hold on the final slide. No AWS credentials, microphone or open presentation are required.
+The three-slide demo starts and stops a temporary loopback runtime. Expect two suggestions followed by a hold on the final slide. No AWS credentials, microphone or open presentation are required.
 
-For interactive rehearsal, start the local server in one terminal.
-
-~~~sh
-npm --prefix runtime start
-~~~
-
-In another terminal, run the CLI.
-
-~~~sh
-cli/.build/debug/slidepilot rehearse --sample
-~~~
-
-Enter these lines one at a time. The first topic mention should hold. The second sentence should suggest the next slide.
+For interactive text rehearsal, run **npm --prefix runtime start** in one terminal and **cli/.build/debug/slidepilot rehearse --sample** in a second. Enter these lines individually.
 
 ~~~text
 Each consumer subscribes independently.
 This decouples producers from consumers.
 /next
+/pause
+/resume
 Retries handle temporary errors. Failed events go to a dead letter queue.
 /next
 /quit
@@ -40,47 +32,78 @@ Retries handle temporary errors. Failed events go to a dead letter queue.
 
 Use /back to revisit a slide. A new visit can trigger a new cue. Set PORT in both terminals to override 8080.
 
-## Use your own material
+## Use the deployed runtime
 
-- **Keynote** — Open a deck, run the two checks below, then start playback before running the third command. Keynote handles navigation. The CLI polls the front presentation and exits if playback stops or the deck changes. Grant Automation access when macOS asks. Restart rehearsal after editing the deck.
-- **Markdown** — Append --script path/to/talk.md to inspect or rehearse to use numbered sections instead. Each heading looks like “## 01 / Introduction”. Quoted stage directions, timing lines and paragraphs beginning with **Extra** in bold are excluded. Use /next and /back in this mode.
-
-~~~sh
-cli/.build/debug/slidepilot doctor
-cli/.build/debug/slidepilot inspect
-cli/.build/debug/slidepilot rehearse
-~~~
-
-The tracker uses presenter notes or the default body text. Put [advance] after the last spoken sentence to exclude trailing reminders. The matcher checks the final word and at least 75% of the last eight words in order, with at least three words of context. It can miss paraphrases or short endings. Slides without sufficient text need manual navigation.
-
-## Optional AWS microphone rehearsal
-
-This path is experimental and incurs AWS charges. The runtime currently runs **on the Mac**. It uses the SDK credential chain to stream microphone audio to Amazon Transcribe and ask Bedrock to confirm candidate endings. The app keeps no audio files or transcript logs. Check your AWS account’s logging settings before using private material.
-
-Use a profile with Transcribe streaming and Bedrock model invocation access. Select a Region and a Converse model or inference profile supporting temperature and maxTokens. Stop the text-only server, then run in the first terminal, replacing the example values.
+The Swift client uses AWS CLI v2 to resolve credentials, including SSO and temporary session tokens. Select your account with AWS_PROFILE. The remote wrapper reads the runtime ARN from infra/cdk.out/outputs.json or SLIDEPILOT_RUNTIME_ARN. It adds --remote to the CLI command. No local server is needed.
 
 ~~~sh
-AWS_PROFILE=your-profile AWS_REGION=your-region BEDROCK_MODEL_ID=your-model \
-  npm --prefix runtime start -- --aws
+export AWS_PROFILE=your-profile
+./scripts/remote.sh doctor
+./scripts/remote.sh demo
 ~~~
 
-In the second terminal, start with the sample deck. Remove --sample for an active Keynote show.
+The remote demo verifies the signed WebSocket using scripted text. To test real AWS speech recognition and inference, use the synthetic probe. It requires the macOS say command and ffmpeg, sends about 11 seconds of generated English speech and silence and never opens a microphone.
 
 ~~~sh
-cli/.build/debug/slidepilot rehearse --sample --mic
+export SLIDEPILOT_RUNTIME_ARN=$(node -p 'require("./infra/cdk.out/outputs.json").SlidePilot.RuntimeArn')
+./scripts/probe.sh --remote
 ~~~
 
-Allow microphone access. Say the sample sentences aloud and pause between thoughts. Use /quit or Ctrl-C to stop. Stop the server after use. This development server listens on loopback without authentication. Use it on a trusted local machine only.
+### Rehearse a talk
 
-## Implementation and tests
+1. Open the Keynote file, select the starting slide and run **cli/.build/debug/slidepilot inspect**. Grant Automation access if macOS asks. Check the visible slide count and context lengths.
+2. Run **./scripts/remote.sh rehearse --mic**. Allow microphone access. Start playback when prompted. Wait for the listening status before speaking. Keep the terminal on the presenter display.
+3. Click normally. A suggestion never moves the deck in rehearsal. Type /pause for a demo, /resume to start a fresh visit and /quit to finish. Ending playback also stops the session.
+4. Review the terminal report. It compares first cues to observed forward changes, using a ±1.5 second window. The Mac polls Keynote every 350 ms plus Apple Event time. This measures observed playback, not click hardware timestamps. A model reply within four seconds after a click can score that previous visit without moving a slide. Misses include results that never arrive. Reports live in memory only.
 
-- The CLI and local runtime share one WebSocket at ws://127.0.0.1:8080/ws. JSON messages carry slide visits, typed text, acknowledgements and decisions. Microphone mode sends binary 100 ms frames of mono 16 kHz PCM.
-- The runtime uses final transcript segments. A candidate ending triggers a Bedrock request in microphone mode only. Old visits, duplicate suggestions, decisions older than four seconds of audio and final-slide cues are suppressed.
-- [Implementation plan](PLAN.md) and [editable diagram](slidepilot-aws.excalidraw) describe the target deployment. AgentCore hosting, SigV4 WebSocket signing, rehearsal timing reports and opt-in automatic advancement remain planned.
+The CLI snapshots the deck on startup. Restart after editing. It reads presenter notes or the default body text. An optional [advance] after the last spoken sentence excludes trailing reminders. For separate Markdown notes, add **--notes talk.md** to inspect, rehearse or present. Numbered headings such as “## 01 / Introduction” must match Keynote’s visible numbers in order. An empty section uses the deck notes. Check the sequence before presenting. Standalone **--script talk.md** uses /next and /back instead of Keynote. Numbered timing lines, quoted directions and bold Extra paragraphs are omitted.
+
+### Automatic playback
+
+Only use this experimental mode after rehearsing a linear deck with no builds or timed transitions. The --no-builds flag is your confirmation. Keynote's scripting interface does not reliably enumerate click builds. Check the mic and CLI with a sample rehearsal first.
+
+~~~sh
+./scripts/remote.sh present --auto --no-builds
+~~~
+
+- **Control-Option-P** pauses automatic playback globally. Use /pause in the terminal for either mode. A pause stops audio and invalidates outstanding decisions.
+- **/resume** resumes suggestions. **/arm** explicitly enables automatic advancement again. A manual click disarms automatic control.
+- The CLI checks deck identity, playback, focus, cue age, a two-second minimum dwell and the expected visible destination. It sets that specific slide once. Missing or unexpected readback stops the session. It never advances past the final slide.
+- Two retry attempts are available for transient remote Keynote transport failures. A new session starts paused. Audio is never replayed. A long-running connection renews after 57 minutes. Other failures leave Keynote under manual control.
+
+## Deployment and cost
+
+The CDK stack targets eu-west-1. It packages a single Node.js 22 entry point for AgentCore, with one execution role. It uses Amazon Transcribe Streaming and the EU Nova Micro inference profile, which can route inference within the EU. Verify regional access and CDK bootstrap before deploying into a new account. Run bootstrap only if the account and Region have not been prepared.
+
+~~~sh
+export AWS_REGION=eu-west-1
+export AWS_PROFILE=your-profile
+npm --prefix runtime ci
+npm --prefix infra ci
+npm --prefix infra run synth
+npm --prefix infra run deploy -- --profile "$AWS_PROFILE" --region "$AWS_REGION"
+~~~
+
+The deploying identity needs CDK deployment permissions. A separate CLI caller needs bedrock-agentcore:InvokeAgentRuntimeWithWebSocketStream on the selected runtime. The runtime assumes its own role. To remove the stack use **npm --prefix infra run destroy -- --profile "$AWS_PROFILE" --region "$AWS_REGION"**. CDK bootstrap assets and service-created logs may remain.
+
+Remote sessions and service calls incur charges. The CLI sends microphone audio, current and next slide context and visit IDs to AgentCore over one signed WSS connection. It keeps notes and speech in memory. The app does not save audio or raw transcripts. Review account-level logging before using private material. The local alternative **npm --prefix runtime start -- --aws** requires AWS_REGION and BEDROCK_MODEL_ID. It calls Transcribe and Bedrock directly. Only use this unauthenticated loopback server on a trusted Mac.
+
+## Matching, limits and tests
+
+The runtime commits stable partial words and final words once. The baseline requires the final word and ordered coverage of at least 75% of the last eight words, with at least three words of context. In audio mode Bedrock also evaluates paraphrases when enough distinctive concepts have appeared in order near the end. Markers use only the stricter closing-word test. Every microphone advance requires model approval. Diagram-only slides without spoken context need manual control.
 
 ~~~sh
 swift test --package-path cli
 npm --prefix runtime test
+./scripts/demo.sh
 ~~~
 
-Tests use local sockets, synthetic audio and stubbed cloud services. Live Keynote and AWS behavior require separate validation.
+The normal suite uses synthetic events and loopback sockets. An opt-in test opens a disposable show and closes it after checking one advance over a skipped slide. Run it when no one is presenting.
+
+~~~sh
+SLIDEPILOT_KEYNOTE_TEST=1 swift test --package-path cli --filter KeynoteSmokeTests
+~~~
+
+For the complete AWS-to-Keynote test run **./scripts/test-live.sh** after deploying and selecting your AWS profile. It uses macOS speech synthesis and ffmpeg, briefly takes over the screen, checks a real automatic advance and closes its disposable deck. Let it finish without clicking or exiting playback. The microphone stays off.
+
+[Implementation and evaluation plan](PLAN.md) · [Editable architecture](slidepilot-aws.excalidraw)

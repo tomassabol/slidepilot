@@ -1,0 +1,20 @@
+{
+  "name": "slidepilot-infra",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "synth": "npm run build && cdk synth --quiet",
+    "deploy": "npm run build && cdk deploy --outputs-file cdk.out/outputs.json",
+    "destroy": "cdk destroy"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.240.0",
+    "constructs": "^10.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "~5.9.3",
+    "aws-cdk": "^2.1100.0",
+    "esbuild": "^0.28.0"
+  }
+}

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PORT="${PORT:-18763}"
-node runtime/dist/server.js &
+node runtime/dist/local.js &
 runtime_pid=$!
 trap 'kill "$runtime_pid" 2>/dev/null || true' EXIT
 for attempt in {1..50}; do

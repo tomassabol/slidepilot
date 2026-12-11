@@ -8,6 +8,7 @@ struct Visit: Encodable {
     let visit: Int
     let current: Context
     let next: Context?
+    let metrics: Bool
 }
 
 struct Response: Decodable {
@@ -16,10 +17,15 @@ struct Response: Decodable {
     let visit: Int
     let action: String?
     let offset: Int?
+    var approved: Bool? = nil
+    var latencyMs: Int? = nil
+    var inputTokens: Int? = nil
+    var outputTokens: Int? = nil
 }
 
 struct Session {
     let slides: [Slide]
+    let metrics: Bool
     let connection = UUID().uuidString
     let mode: String
     private(set) var index: Int
@@ -27,7 +33,8 @@ struct Session {
     private(set) var ready = false
     private var suggested = false
 
-    init(deck: Deck, mode: String) throws {
+    init(deck: Deck, mode: String, metrics: Bool = false) throws {
+        self.metrics = metrics
         self.mode = mode
         slides = deck.visible
         guard let i = slides.firstIndex(where: { $0.number == deck.current }) else {
@@ -41,16 +48,21 @@ struct Session {
         visit += 1
         ready = false
         suggested = false
-        return Visit(mode: mode, connection: connection, visit: visit, current: slides[i].context,
-                     next: i+1 < slides.count ? slides[i+1].context : nil)
+        return Visit(
+            mode: mode, connection: connection, visit: visit, current: slides[i].context,
+            next: i + 1 < slides.count ? slides[i + 1].context : nil, metrics: metrics)
     }
 
     mutating func accept(_ response: Response, samples: Int) -> Bool {
         guard response.connection == connection, response.visit == visit else { return false }
-        if response.type == "ready" { ready = true; return false }
-        guard ready, !suggested, index+1 < slides.count, response.type == "decision",
-              response.action == "advance", let offset = response.offset,
-              offset >= 0, offset <= samples, offset >= samples - 16000 * 4 else { return false }
+        if response.type == "ready" {
+            ready = true
+            return false
+        }
+        guard ready, !suggested, index + 1 < slides.count, response.type == "decision",
+            response.action == "advance", let offset = response.offset,
+            offset >= 0, offset <= samples, offset >= samples - 16000 * 4
+        else { return false }
         suggested = true
         return true
     }

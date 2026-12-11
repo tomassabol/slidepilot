@@ -79,3 +79,83 @@ test("binary audio and control share a socket, delayed inference is discarded af
   ws.send(Buffer.alloc(3200));
   assert.deepEqual(await reply(ws), { type: "decision", visit: 2, connection: "test", offset: 3200, action: "advance" });
 });
+
+test("pause closes the old stream and resume discards its delayed words",
+    { timeout: 3000 }, async t => {
+  const sources: ((s: string, a: number, b: number) => void)[] = [];
+  let closed = 0;
+  const server = createRuntime(async () => true, () => ({
+    listen(emit) { sources.push(emit); return new Promise<void>(() => {}); },
+    write() {
+      if (sources.length === 2) {
+        sources[0]!(current.text, 1600, 1700);
+        sources[1]!(current.text, 0, 1600);
+      }
+    },
+    close() { closed++; }
+  }));
+  const ws = await connect(t, server);
+  ws.send(JSON.stringify({ ...slide, mode: "mic" }));
+  await reply(ws);
+  ws.send(Buffer.alloc(3200));
+  ws.send(JSON.stringify({ type: "pause", visit: 1, connection: "test" }));
+  assert.equal((await reply(ws)).type, "paused");
+  assert.equal(closed, 1);
+  ws.send(JSON.stringify({ ...slide, mode: "mic", visit: 2 }));
+  await reply(ws);
+  ws.send(Buffer.alloc(3200));
+  assert.equal((await reply(ws)).offset, 3200);
+});
+
+test("coverage asks Bedrock about a paraphrase, while markers require matching closing words", async () => {
+  const text = "Queues absorb traffic spikes. Background workers process events independently.";
+  const speech = "Queues absorb traffic spikes. Workers process those events separately.";
+  let attempts = 0;
+  for (const marked of [true,false]) {
+    const tracker = new Tracker({ ...slide, mode: "mic", current: { ...current, marked, text } }, 0,
+      async () => { attempts++; return false; }, () => assert.fail());
+    await tracker.hear("We will discuss workers later", 10000);
+    assert.equal(attempts, 0);
+    await tracker.hear(speech, 100000);
+    await tracker.hear("afterwards", 110000);
+    assert.equal(attempts, marked ? 0 : 1);
+  }
+});
+
+test("thirty minutes of synthetic frames with a blocked inference and a pause",
+     { timeout: 15000 }, async t => {
+  let chunks = 0, closed = 0, calls = 0;
+  let finish!: () => void;
+  const drained = new Promise<void>(resolve => { finish = resolve; });
+  const server = createRuntime(async () => {
+    calls++;
+    return new Promise<boolean>(() => {}); // Deliberately never resolves.
+  }, () => {
+    let push!: (text: string, start: number, end: number) => void;
+    let segment = 0;
+    return {
+      listen(emit) { push = emit; return new Promise<void>(() => {}); },
+      write() {
+        if (++chunks === 18000) finish();
+        if (segment++ % 10 === 0) push(current.text, (segment-1)*1600, segment*1600);
+      },
+      close() { closed++; }
+    };
+  });
+  const ws = await connect(t, server);
+  const chunk = Buffer.alloc(3200);
+  for (const visit of [1,2]) {
+    ws.send(JSON.stringify({ ...slide, mode: "mic", visit }));
+    await reply(ws);
+    for (let i = 0; i < 9000; i++) {
+      ws.send(chunk);
+      if (i % 50 === 0) await new Promise<void>(r => setImmediate(r));
+    }
+    ws.send(JSON.stringify({ type: "pause", visit, connection: "test" }));
+    assert.equal((await reply(ws)).type, "paused");
+  }
+  await drained;
+  assert.equal(chunks, 18000);
+  assert.equal(calls, 2);
+  assert.equal(closed, 2);
+});

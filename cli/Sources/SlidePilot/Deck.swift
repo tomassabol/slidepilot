@@ -18,8 +18,9 @@ struct Slide: Codable, Equatable {
         let spoken = String(notes[..<(marker?.lowerBound ?? notes.endIndex)])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let content = spoken.isEmpty && marker == nil ? body : spoken
-        return Context(number: number, title: String(title.prefix(120)),
-                       text: String(content.suffix(3000)), marked: marker != nil)
+        return Context(
+            number: number, title: String(title.prefix(120)),
+            text: String(content.suffix(3000)), marked: marker != nil)
     }
 }
 
@@ -35,6 +36,20 @@ struct Deck: Decodable {
     let current: Int
     let slides: [Slide]
     var visible: [Slide] { slides.filter { !$0.skipped } }
+
+    func overlay(_ script: Deck) throws -> Deck {
+        guard visible.map(\.number) == script.visible.map(\.number) else {
+            throw Failure("Notes must match the visible Keynote slide numbers in order.")
+        }
+        let byNumber = Dictionary(uniqueKeysWithValues: script.visible.map { ($0.number, $0) })
+        let combined = slides.map { slide -> Slide in
+            guard !slide.skipped, let extra = byNumber[slide.number] else { return slide }
+            return Slide(
+                number: slide.number, title: slide.title.isEmpty ? extra.title : slide.title,
+                notes: extra.notes.isEmpty ? slide.notes : extra.notes, body: slide.body)
+        }
+        return Deck(id: id, current: current, slides: combined)
+    }
 
     // The local rehearsal script uses numbered H2 headings and quoted stage directions.
     static func script(_ source: String) throws -> Deck {
@@ -58,8 +73,9 @@ struct Deck: Decodable {
                 }
                 heading = (n, parts[1].trimmingCharacters(in: .whitespaces))
             } else if heading != nil && !line.isEmpty && !line.hasPrefix(">")
-                        && !line.hasPrefix("#") && !line.hasPrefix("**Extra")
-                        && line.range(of: #"^\*\*\d{1,2}:\d\d"#, options: .regularExpression) == nil && line != "---" {
+                && !line.hasPrefix("#") && !line.hasPrefix("**Extra")
+                && line.range(of: #"^\*\*\d{1,2}:\d\d"#, options: .regularExpression) == nil && line != "---"
+            {
                 lines.append(line)
             }
         }
@@ -70,11 +86,19 @@ struct Deck: Decodable {
         return Deck(id: "script", current: first.number, slides: slides)
     }
 
-    static let demo = Deck(id: "demo", current: 1, slides: [
-        Slide(number: 1, title: "Events", notes: "Each consumer subscribes independently. This decouples producers from consumers. [advance] Reminder to check time."),
-        Slide(number: 2, title: "Retries", notes: "Retries handle temporary errors. Failed events go to a dead letter queue."),
-        Slide(number: 3, title: "Questions", notes: "")
-    ])
+    static let demo = Deck(
+        id: "demo", current: 1,
+        slides: [
+            Slide(
+                number: 1, title: "Events",
+                notes:
+                    "Each consumer subscribes independently. This decouples producers from consumers. [advance] Reminder to check time."
+            ),
+            Slide(
+                number: 2, title: "Retries",
+                notes: "Retries handle temporary errors. Failed events go to a dead letter queue."),
+            Slide(number: 3, title: "Questions", notes: ""),
+        ])
 }
 
 struct Position: Decodable {
@@ -84,28 +108,55 @@ struct Position: Decodable {
 }
 
 enum Keynote {
-    // All Apple Events are reads. No slide content is interpolated into the script.
+    // The read path only observes Keynote. The separate write path accepts one guarded advance.
     static let position = """
-    const app = Application("Keynote")
-    if (!app.running() || !app.documents.length) throw Error("Open a Keynote deck first.")
-    const doc = app.documents[0]
-    const state = {id: String(doc.id()), current: doc.currentSlide.slideNumber(), playing: app.playing()}
-    """
+        const app = Application("Keynote")
+        if (!app.running() || !app.documents.length) throw Error("Open a Keynote deck first.")
+        const doc = app.documents[0]
+        const state = {id: String(doc.id()), current: doc.currentSlide.slideNumber(), playing: app.playing()}
+        """
     static let readSlides = """
-    function text(read) {
-        try { return String(read() || "") } catch (_) { return "" }
-    }
-    state.slides = doc.slides().map(s => ({
-        number: s.slideNumber(), skipped: s.skipped(),
-        title: text(() => s.defaultTitleItem.objectText()),
-        body: text(() => s.defaultBodyItem.objectText()),
-        notes: text(() => s.presenterNotes())
-    }))
-    """
-    static func read<T: Decodable>(_ type: T.Type) throws -> T {
-        let process = Process(), output = Pipe()
+        function text(read) {
+            try { return String(read() || "") } catch (_) { return "" }
+        }
+        state.slides = doc.slides().map(s => ({
+            number: s.slideNumber(), skipped: s.skipped(),
+            title: text(() => s.defaultTitleItem.objectText()),
+            body: text(() => s.defaultBodyItem.objectText()),
+            notes: text(() => s.presenterNotes())
+        }))
+        """
+    static func advance(document: String, from: Int, next: Int) throws {
+        // Use the expected destination, so a concurrent click cannot advance twice.
+        let script = """
+            function run(args) {
+                \(position)
+                if (!app.frontmost() || !state.playing || state.id !== args[0] || state.current !== Number(args[1]))
+                    throw Error("Presentation changed or Keynote is not frontmost.")
+                const slides = doc.slides()
+                const target = slides.find(s => s.slideNumber() > state.current && !s.skipped())
+                if (!target || target.slideNumber() !== Number(args[2])) throw Error("Unexpected next slide.")
+                if (doc.currentSlide.transitionProperties().automaticTransition !== false)
+                    throw Error("Automatic or unknown slide transition.")
+                if (doc.currentSlide.slideNumber() !== state.current || !app.playing() || !app.frontmost())
+                    throw Error("Presentation changed.")
+                doc.currentSlide = target
+            }
+            """
+        let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        let script = [position, type == Deck.self ? readSlides : "", "JSON.stringify(state)"].joined(separator: "\n")
+        process.arguments = ["-l", "JavaScript", "-e", script, document, String(from), String(next)]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Failure("Advance unconfirmed. Use manual controls.") }
+    }
+
+    static func read<T: Decodable>(_ type: T.Type) throws -> T {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        let script = [position, type == Deck.self ? readSlides : "", "JSON.stringify(state)"].joined(
+            separator: "\n")
         process.arguments = ["-l", "JavaScript", "-e", script]
         process.standardOutput = output
         try process.run()

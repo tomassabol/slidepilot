@@ -1,0 +1,17 @@
+.DS_Store
+.build/
+.swiftpm/
+node_modules/
+dist/
+cdk.out/
+.env
+.env.*
+!.env.example
+*.pcm
+*.wav
+*.m4a
+tmp/
+output/
+# Private rehearsal material for this checkout
+/Agent-evaluations.md
+/Rehearse.html

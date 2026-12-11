@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { on, once } from "node:events";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { WebSocket } from "ws";
@@ -158,4 +158,41 @@ test("thirty minutes of synthetic frames with a blocked inference and a pause",
   assert.equal(chunks, 18000);
   assert.equal(calls, 2);
   assert.equal(closed, 2);
+});
+
+test("opt-in transcript reflects matcher input, including after a suggestion", {timeout: 3000}, async t => {
+  let emit!: (text: string, start: number, end: number) => void;
+  let frames = 0;
+  const server = createRuntime(async () => true, () => ({
+    listen(push) { emit = push; return new Promise<void>(() => {}); },
+    write() { emit(frames ? "More speech" : current.text, frames * 1600, ++frames * 1600); },
+    close() {}
+  }));
+  const ws = await connect(t, server);
+  // Multiple replies can arrive in a single WebSocket read.
+  const messages = on(ws, "message");
+  const read = async () => JSON.parse((await messages.next()).value[0].toString());
+  ws.send(JSON.stringify({...slide, mode: "mic", metrics: true, transcript: true}));
+  await read();
+  ws.send(Buffer.alloc(3200));
+  assert.deepEqual(await read(), {type: "transcript", connection:"test", visit:1, offset:1600, text:current.text});
+  const assessment = await read();
+  assert.equal(assessment.evidence.matches, 5);
+  const cue = await read();
+  assert.equal(cue.action, "advance");
+  assert.deepEqual(cue.evidence, {reason:"closing_words", matches:5, total:5, ending:"this decouples producers from consumers"});
+  ws.send(Buffer.alloc(3200));
+  assert.equal((await read()).text, "More speech");
+});
+
+test("paraphrase explains weighted coverage and the matching closing terms", async () => {
+  const text = "Queues absorb traffic spikes. Background workers process events independently.";
+  const tracker = new Tracker({...slide, mode:"mic", current:{...current, text, marked:false}}, 0,
+    async () => false, () => assert.fail(), assessment => {
+      assert.equal(assessment.approved, false);
+      assert.equal(assessment.evidence.reason, "coverage");
+      assert.deepEqual(assessment.evidence.terms, ["workers", "process", "events"]);
+      assert.ok(assessment.evidence.coverage >= 0.6);
+    });
+  await tracker.hear("Queues absorb traffic spikes. Workers process those events separately.", 16000);
 });

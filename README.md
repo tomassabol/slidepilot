@@ -58,6 +58,8 @@ export SLIDEPILOT_RUNTIME_ARN=$(node -p 'require("./infra/cdk.out/outputs.json")
 
 The CLI snapshots the deck on startup. Restart after editing. It reads presenter notes or the default body text. An optional [advance] after the last spoken sentence excludes trailing reminders. For separate Markdown notes, add **--notes talk.md** to inspect, rehearse or present. Numbered headings such as “## 01 / Introduction” must match Keynote’s visible numbers in order. An empty section uses the deck notes. Check the sequence before presenting. Standalone **--script talk.md** uses /next and /back instead of Keynote. Numbered timing lines, quoted directions and bold Extra paragraphs are omitted.
 
+To see what the matcher hears, run `./scripts/remote.sh rehearse --mic --notes talk.md --transcript`. Omit `--notes talk.md` for embedded Keynote notes. Each **Heard** line shows stable words from Transcribe. A suggestion shows the closing phrase and how many words matched in order, or the weighted note coverage and closing terms. **Hold** means Bedrock declined the cue or was unavailable. The transcript stays off by default. When enabled, speech and note excerpts can remain in terminal scrollback.
+
 ### Automatic playback
 
 Only use this experimental mode after rehearsing a linear deck with no builds or timed transitions. The --no-builds flag is your confirmation. Keynote's scripting interface does not reliably enumerate click builds. Check the mic and CLI with a sample rehearsal first.

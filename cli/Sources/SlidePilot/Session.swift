@@ -9,6 +9,7 @@ struct Visit: Encodable {
     let current: Context
     let next: Context?
     let metrics: Bool
+    let transcript: Bool
 }
 
 struct Response: Decodable {
@@ -17,6 +18,9 @@ struct Response: Decodable {
     let visit: Int
     let action: String?
     let offset: Int?
+    var text: String? = nil
+    var evidence: CueEvidence? = nil
+    var unavailable: Bool? = nil
     var approved: Bool? = nil
     var latencyMs: Int? = nil
     var inputTokens: Int? = nil
@@ -26,6 +30,7 @@ struct Response: Decodable {
 struct Session {
     let slides: [Slide]
     let metrics: Bool
+    let transcript: Bool
     let connection = UUID().uuidString
     let mode: String
     private(set) var index: Int
@@ -33,7 +38,8 @@ struct Session {
     private(set) var ready = false
     private var suggested = false
 
-    init(deck: Deck, mode: String, metrics: Bool = false) throws {
+    init(deck: Deck, mode: String, metrics: Bool = false, transcript: Bool = false) throws {
+        self.transcript = transcript
         self.metrics = metrics
         self.mode = mode
         slides = deck.visible
@@ -50,7 +56,7 @@ struct Session {
         suggested = false
         return Visit(
             mode: mode, connection: connection, visit: visit, current: slides[i].context,
-            next: i + 1 < slides.count ? slides[i + 1].context : nil, metrics: metrics)
+            next: i + 1 < slides.count ? slides[i + 1].context : nil, metrics: metrics, transcript: transcript)
     }
 
     mutating func accept(_ response: Response, samples: Int) -> Bool {

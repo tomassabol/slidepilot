@@ -1,7 +1,7 @@
 export type Context = { number: number; title: string; text: string; marked: boolean };
 export type Visit = {
   type: "slide"; version: 1; mode: "text" | "mic";
-  connection: string; visit: number; metrics?: boolean; current: Context; next?: Context;
+  connection: string; visit: number; metrics?: boolean; transcript?: boolean; current: Context; next?: Context;
 };
 
 function isContext(c: any): c is Context {
@@ -22,17 +22,22 @@ function words(s: string) {
 
 // Compare the end of the spoken text with the last few words before [advance].
 // Require the final word and ordered coverage, so a topic mention alone cannot trigger a cue.
-export function atEnding(notes: string, speech: string) {
+function endingMatch(notes: string, speech: string) {
   const cue = words(notes).slice(-8);
   const recent = words(speech).slice(-14);
-  if (cue.length < 3 || recent.at(-1) !== cue.at(-1)) return false;
+  if (cue.length < 3 || recent.at(-1) !== cue.at(-1)) return undefined;
   let i = recent.length - 1, matches = 0;
   for (const word of cue.reverse()) {
     if (i < 0) break;
     const pos = recent.lastIndexOf(word, i);
     if (pos >= 0) { matches++; i = pos - 1; }
   }
-  return matches >= Math.ceil(cue.length * 0.75);
+  if (matches < Math.ceil(cue.length * 0.75)) return undefined;
+  return { matches, total: cue.length, ending: cue.reverse().join(" ") };
+}
+
+export function atEnding(notes: string, speech: string) {
+  return endingMatch(notes, speech) !== undefined;
 }
 
 // Distinctive content words provide a second route to Bedrock for paraphrases.
@@ -45,7 +50,7 @@ function concepts(text: string) {
 export function progress(notes: string, speech: string) {
   const script = concepts(notes).slice(-180);
   const recent = concepts(speech).slice(-300);
-  if (script.length < 4) return { coverage: 0, nearEnd: false };
+  if (script.length < 4) return { coverage: 0, nearEnd: false, terms: [] as string[] };
   // Longest ordered subsequence. Weight uncommon technical terms more heavily.
   const weights = script.map(w => w.length >= 8 || /\d/.test(w) ? 2 : 1);
   const scores = new Uint16Array(script.length + 1);
@@ -60,12 +65,14 @@ export function progress(notes: string, speech: string) {
   const closing = new Set(script.slice(-4));
   const tail = new Set(recent.slice(-9).filter(word => closing.has(word)));
   const coverage = scores[script.length]! / weights.reduce((sum,w) => sum + w, 0);
-  return { coverage, nearEnd: coverage >= 0.6 && tail.size >= 2 && recent.length >= script.length * 0.85 };
+  return { coverage, terms: Array.from(tail), nearEnd: coverage >= 0.6 && tail.size >= 2 && recent.length >= script.length * 0.85 };
 }
 
 export type Usage = { inputTokens: number; outputTokens: number };
 export type Judge = (visit: Visit, speech: string, usage: (u: Usage) => void) => Promise<boolean>;
-export type Assessment = Usage & { reason: string; latencyMs: number; approved: boolean };
+export type Evidence = { reason: "closing_words"; matches: number; total: number; ending: string } |
+  { reason: "coverage"; coverage: number; terms: string[] };
+export type Assessment = Usage & { reason: string; evidence: Evidence; unavailable: boolean; latencyMs: number; approved: boolean };
 
 export class Tracker {
   private recent = "";
@@ -76,7 +83,7 @@ export class Tracker {
   private pending?: { speech: string; offset: number };
 
   constructor(readonly visit: Visit, readonly start: number, private judge: Judge,
-              private suggest: (offset: number) => void,
+              private suggest: (offset: number, evidence: Evidence) => void,
               private assess: (a: Assessment) => void = () => {}) {}
 
   async hear(text: string, offset: number) {
@@ -91,27 +98,33 @@ export class Tracker {
         const { speech, offset } = this.pending;
         this.pending = undefined;
         const cue = this.visit.current;
-        const exact = atEnding(cue.text, speech);
+        const match = endingMatch(cue.text, speech);
+        let evidence: Evidence;
         // Model checks on paraphrases are rate-limited. Never relax an explicit marker.
-        if (!exact) {
-          if (this.visit.mode !== "mic" || cue.marked || offset - this.lastSemantic < 48000 ||
-              !progress(cue.text, this.history).nearEnd) continue;
+        if (match) {
+          evidence = { reason: "closing_words", ...match };
+        } else {
+          if (this.visit.mode !== "mic" || cue.marked || offset - this.lastSemantic < 48000) continue;
+          const { coverage, terms, nearEnd } = progress(cue.text, this.history);
+          if (!nearEnd) continue;
+          evidence = { reason: "coverage", coverage, terms };
           this.lastSemantic = offset;
         }
         const start = performance.now();
         let usage: Usage = { inputTokens: 0, outputTokens: 0 };
-        let approved = false;
+        let approved = false, unavailable = false;
         try {
           approved = await this.judge(this.visit, speech, u => { usage = u; });
         } catch (error) {
           if (!(error instanceof Error && ["AbortError", "TimeoutError", "ThrottlingException"].includes(error.name))) throw error;
+          unavailable = true;
           // Transient inference failures hold this slide and keep the audio stream alive.
         }
-        this.assess({ ...usage, approved, reason: exact ? "closing_words" : "coverage",
+        this.assess({ ...usage, approved, reason: evidence.reason, evidence, unavailable,
                       latencyMs: Math.round(performance.now()-start) });
         if (approved) {
           this.suggested = true;
-          this.suggest(offset);
+          this.suggest(offset, evidence);
         }
       }
     } finally { this.busy = false; }

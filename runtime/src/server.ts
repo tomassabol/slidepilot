@@ -31,7 +31,12 @@ export function createRuntime(judge?: Judge, openStream: () => AudioInput = () =
     }
     function hear(text: string, start: number, end: number) {
       const tracker = current;
-      if (!tracker || start < tracker.start) return;
+      if (!tracker || paused || start < tracker.start) return;
+      const { connection, visit, transcript, mode } = tracker.visit;
+      // Send exactly the stable words the matcher consumes, even after a cue.
+      if (transcript === true && mode === "mic") {
+        send({ type: "transcript", connection, visit, offset: end, text });
+      }
       void tracker.hear(text, end).catch(() => {
         if (!paused && current === tracker) ws.close(1011, "Inference unavailable");
       });
@@ -71,11 +76,16 @@ export function createRuntime(judge?: Judge, openStream: () => AudioInput = () =
             msg.visit <= prev.visit))) throw Error();
         if (msg.mode === "mic" && !judge) return ws.close(1008, "Microphone mode disabled");
         const { connection, visit } = msg;
-        const tracker: Tracker = new Tracker(msg, samples, msg.mode === "mic" ? judge! : local, offset => {
-          if (!paused && current === tracker) send({ type: "decision", connection, visit, action: "advance", offset });
+        const tracker: Tracker = new Tracker(msg, samples, msg.mode === "mic" ? judge! : local, (offset, evidence) => {
+          if (!paused && current === tracker) send({ type: "decision", connection, visit, action: "advance", offset,
+            ...(msg.transcript === true ? { evidence } : {}) });
         }, assessment => {
           // A separate measurement can arrive after a click. It is never a command.
-          if (msg.metrics === true && !paused) send({ type: "assessment", connection, visit, ...assessment });
+          if (msg.metrics === true && !paused) {
+            const { evidence, ...metrics } = assessment;
+            send({ type: "assessment", connection, visit, ...metrics,
+              ...(msg.transcript === true ? { evidence } : {}) });
+          }
         });
         current = tracker;
         paused = false;

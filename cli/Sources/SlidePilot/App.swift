@@ -9,8 +9,9 @@ private let help = """
       slidepilot present --auto --no-builds [--remote] [--notes FILE]
       slidepilot demo [--remote]
       slidepilot probe --pcm FILE [--remote]
-      slidepilot rehearse [--script FILE | --sample | --notes FILE] [--mic] [--remote]
+      slidepilot rehearse [--script FILE | --sample | --notes FILE] [--mic] [--remote] [--transcript]
 
+    --transcript shows recognized words and cue evidence in terminal scrollback.
     Default source is the front Keynote presentation. Enter spoken lines in text mode.
     --remote uses the deployed AgentCore runtime. Otherwise connect to localhost.
     --mic sends audio and slide context to AWS. Use /pause and /resume during breaks.
@@ -23,6 +24,7 @@ private struct Options {
     var script: String?
     var pcm: String?
     var remote = false
+    var transcript = false
     var mic = false
     var sample = false
     var auto = false
@@ -48,6 +50,7 @@ private struct Options {
             case "--no-builds" where command == "present": noBuilds = true
             case "--remote": remote = true
             case "--sample" where command == "rehearse": sample = true
+            case "--transcript" where command == "rehearse": transcript = true
             case "--mic" where command == "rehearse": mic = true
             default: throw Failure(help)
             }
@@ -200,7 +203,14 @@ private func rehearse(
     let audio = try options.pcm.map(loadPCM)
     var playback: Task<Void, Never>?
     var session = try Session(
-        deck: deck, mode: options.mic ? "mic" : "text", metrics: options.mic && !options.auto)
+        deck: deck, mode: options.mic ? "mic" : "text", metrics: options.mic && !options.auto,
+        transcript: options.transcript)
+    var live = LiveTranscript()
+    func writeLive(_ output: String) {
+        guard !output.isEmpty else { return }
+        print(output, terminator: "")
+        fflush(stdout)
+    }
     let (events, queue) = AsyncThrowingStream<Event, Error>.makeStream(bufferingPolicy: .bufferingOldest(24))
     let microphone = Microphone()
     var recording = false
@@ -241,6 +251,7 @@ private func rehearse(
         playback?.cancel()
         reader.cancel()
         watch.cancel()
+        writeLive(live.endLine())
         if !options.auto {
             print(timing.summary)
             if options.mic { print(String(format: "Audio sent · %.1f s", Double(samples) / 16000)) }
@@ -258,6 +269,7 @@ private func rehearse(
                 && old.text.split(whereSeparator: { $0.isWhitespace }).count >= 3
             timing.change(at: ProcessInfo.processInfo.systemUptime, eligible: eligible, visit: session.visit)
         }
+        writeLive(live.endLine())
         let slide = session.enter(i)
         print("Slide \(slide.current.number) · \(slide.current.title.isEmpty ? "Untitled" : slide.current.title)")
         if slide.next == nil {
@@ -316,6 +328,7 @@ private func rehearse(
             try await socket.send(.data(data))
             samples += data.count / 2
         case .line(let text):
+            writeLive(live.endLine())
             if text == "/pause" && !paused {
                 control.disarm()
                 paused = true
@@ -348,6 +361,10 @@ private func rehearse(
             }
         case .message(let response):
             if paused { continue }
+            if response.type == "transcript" || response.type == "assessment" {
+                writeLive(live.render(response, in: session))
+            }
+            if response.type == "transcript" { continue }
             if response.type == "assessment", response.connection == session.connection {
                 timing.record(response, at: ProcessInfo.processInfo.systemUptime)
                 continue
@@ -417,8 +434,17 @@ private func rehearse(
                     try await enter(i)
                     continue
                 }
+                writeLive(live.endLine())
                 timing.cue(at: ProcessInfo.processInfo.systemUptime)
-                print("→ Suggested · \(session.slides[session.index+1].title) · advance manually")
+                let next = session.slides[session.index + 1]
+                print("→ Suggested · slide \(next.number) \(terminalText(next.title)) · advance manually")
+                if options.transcript, let evidence = response.evidence {
+                    let marked = session.slides[session.index].context.marked
+                    if let why = evidence.explanation(marked: marked) { print("  \(why)") }
+                    print(
+                        options.mic
+                            ? "  Bedrock confirmed the current thought was complete." : "  Local text match.")
+                }
             }
         }
     }
